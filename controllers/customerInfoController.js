@@ -75,7 +75,11 @@ export const saveCustomerInfo = async (req, res, next) => {
     }
 
     const normalizedKitType = normalizeKitType(kitType);
-    const normalizedChannel = normalizeEnrollmentChannel(enrollmentChannel, normalizedKitType);
+    const normalizedChannel = normalizeEnrollmentChannel(
+      enrollmentChannel,
+      normalizedKitType
+    );
+    const isProEnrollment = normalizedKitType === 'PRO';
 
     const actor = req.admin;
     let dealerId;
@@ -115,7 +119,9 @@ export const saveCustomerInfo = async (req, res, next) => {
       const existingCustomer = await CustomerInfo.findOne({
         $or: [
           { imei1: cleanImei1 },
-          ...(imei2 ? [{ imei1: String(imei2).trim() }, { imei2: String(imei2).trim() }] : []),
+          ...(imei2
+            ? [{ imei1: String(imei2).trim() }, { imei2: String(imei2).trim() }]
+            : []),
         ],
       }).session(session);
 
@@ -123,29 +129,31 @@ export const saveCustomerInfo = async (req, res, next) => {
         throw new Error('This IMEI is already registered');
       }
 
+      const balanceFilter = isProEnrollment
+        ? { _id: dealer._id, isActive: true, proKitBalance: { $gte: 1 } }
+        : { _id: dealer._id, isActive: true, kitBalance: { $gte: 1 } };
+
+      const balanceInc = isProEnrollment
+        ? { proKitBalance: -1 }
+        : { kitBalance: -1 };
+
       const updatedDealer = await Admin.findOneAndUpdate(
-        {
-          _id: dealer._id,
-          isActive: true,
-          kitBalance: { $gte: 1 },
-        },
-        {
-          $inc: { kitBalance: -1 },
-        },
-        {
-          new: true,
-          session,
-        }
+        balanceFilter,
+        { $inc: balanceInc },
+        { new: true, session }
       );
 
       if (!updatedDealer) {
-        throw new Error('Insufficient kit balance. Please recharge your kits.');
+        throw new Error(
+          isProEnrollment
+            ? 'Insufficient Pro Kit balance. Please recharge Pro Kits.'
+            : 'Insufficient Standard Kit balance. Please recharge your kits.'
+        );
       }
 
-      const rate =
-        normalizedKitType === 'PRO'
-          ? Number(dealer.proKitPrice || dealer.kitPrice || KIT_RATE)
-          : Number(dealer.kitPrice || KIT_RATE);
+      const rate = isProEnrollment
+        ? Number(dealer.proKitPrice || dealer.kitPrice || KIT_RATE)
+        : Number(dealer.kitPrice || KIT_RATE);
 
       const [customer] = await CustomerInfo.create(
         [
@@ -154,7 +162,9 @@ export const saveCustomerInfo = async (req, res, next) => {
             name: String(name).trim(),
             phone: String(phone).trim(),
             alternateName: alternateName ? String(alternateName).trim() : '',
-            alternateNumber: alternateNumber ? String(alternateNumber).trim() : '',
+            alternateNumber: alternateNumber
+              ? String(alternateNumber).trim()
+              : '',
             address: address ? String(address).trim() : 'Kalwara, Jaipur',
             imei1: cleanImei1,
             imei2: imei2 ? String(imei2).trim() : '',
@@ -177,12 +187,12 @@ export const saveCustomerInfo = async (req, res, next) => {
             dealerId: dealer._id,
             managerId: customer.managerId,
             addedBy: actor._id,
-            type: normalizedKitType === 'PRO' ? 'pro_upgrade' : 'usage',
+            type: isProEnrollment ? 'pro_upgrade' : 'usage',
             kitsAdded: -1,
             pricePerKit: rate,
             totalAmount: -rate,
             paymentMode: 'credit',
-            note: `Customer registered (${normalizedKitType}/${normalizedChannel}): ${cleanImei1}`,
+            note: `[${normalizedKitType} KIT] Customer registered (${normalizedChannel}): ${cleanImei1}`,
           },
         ],
         { session }
@@ -201,7 +211,8 @@ export const saveCustomerInfo = async (req, res, next) => {
       result = {
         customer,
         qrPayload,
-        remainingKits: updatedDealer.kitBalance,
+        remainingKits: updatedDealer.kitBalance ?? 0,
+        remainingProKits: updatedDealer.proKitBalance ?? 0,
       };
     });
 
@@ -211,13 +222,15 @@ export const saveCustomerInfo = async (req, res, next) => {
       customer: result.customer,
       qrPayload: result.qrPayload,
       remainingKits: result.remainingKits,
+      remainingProKits: result.remainingProKits,
       data: result,
     });
   } catch (error) {
-    if (error.message && error.message.includes('Insufficient kit balance')) {
+    if (error.message && error.message.includes('Insufficient')) {
       return res.status(402).json({
         success: false,
         remainingKits: 0,
+        remainingProKits: 0,
         message: error.message,
       });
     }
@@ -243,7 +256,9 @@ export const lockCustomerPhone = async (req, res, next) => {
   try {
     const { id, amount, reason } = req.body;
     if (!id) {
-      return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'Customer ID is required' });
     }
 
     const record = await CustomerInfo.findById(id).populate(
@@ -251,14 +266,17 @@ export const lockCustomerPhone = async (req, res, next) => {
       'name phone shopName upiId upiQrImage district'
     );
     if (!record) {
-      return res.status(404).json({ success: false, message: 'Customer record not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: 'Customer record not found' });
     }
 
     const ownerDealer = record.createdBy || req.admin || {};
 
     record.isLocked = true;
     record.lockReason =
-      reason || `Device Locked by ${ownerDealer.shopName || 'Balaji Communication'}`;
+      reason ||
+      `Device Locked by ${ownerDealer.shopName || 'Balaji Communication'}`;
     record.lastCommand = 'LOCK_DEVICE';
     record.lastCommandAt = new Date();
     await record.save();
@@ -296,12 +314,16 @@ export const unlockCustomerPhone = async (req, res, next) => {
   try {
     const { id } = req.body;
     if (!id) {
-      return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'Customer ID is required' });
     }
 
     const record = await CustomerInfo.findById(id);
     if (!record) {
-      return res.status(404).json({ success: false, message: 'Customer record not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: 'Customer record not found' });
     }
 
     record.isLocked = false;
@@ -351,7 +373,9 @@ export const syncCustomerPhone = async (req, res, next) => {
 
     const targetImei = imei1 || imei;
     if (!customerId && !targetImei) {
-      return res.status(400).json({ success: false, message: 'customerId or imei1 is required' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'customerId or imei1 is required' });
     }
 
     const query = customerId
@@ -363,7 +387,9 @@ export const syncCustomerPhone = async (req, res, next) => {
       'name phone shopName upiId upiQrImage district'
     );
     if (!record) {
-      return res.status(404).json({ success: false, message: 'Device not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: 'Device not found' });
     }
 
     if (fcmToken) record.fcmToken = fcmToken;
@@ -383,11 +409,15 @@ export const syncCustomerPhone = async (req, res, next) => {
       record.enrollmentChannel = String(enrollmentChannel).toUpperCase();
     }
     if (typeof isCharging === 'boolean') record.isCharging = isCharging;
-    if (typeof networkType === 'string' && networkType) record.networkType = networkType;
-    if (battery !== undefined && battery !== null) record.battery = Number(battery);
+    if (typeof networkType === 'string' && networkType)
+      record.networkType = networkType;
+    if (battery !== undefined && battery !== null)
+      record.battery = Number(battery);
     if (location) record.location = location;
-    if (latitude !== undefined && latitude !== null) record.latitude = Number(latitude);
-    if (longitude !== undefined && longitude !== null) record.longitude = Number(longitude);
+    if (latitude !== undefined && latitude !== null)
+      record.latitude = Number(latitude);
+    if (longitude !== undefined && longitude !== null)
+      record.longitude = Number(longitude);
     record.lastSync = new Date();
     await record.save();
 
@@ -440,12 +470,16 @@ export const pingCustomerDevice = async (req, res, next) => {
   try {
     const { id } = req.body;
     if (!id) {
-      return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'Customer ID is required' });
     }
 
     const record = await CustomerInfo.findById(id);
     if (!record) {
-      return res.status(404).json({ success: false, message: 'Customer record not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: 'Customer record not found' });
     }
 
     record.lastCommand = 'PING_DEVICE';
@@ -477,7 +511,9 @@ export const releaseCustomerDevice = async (req, res, next) => {
   try {
     const { id } = req.body;
     if (!id) {
-      return res.status(400).json({ success: false, message: 'Customer ID is required' });
+      return res
+        .status(400)
+        .json({ success: false, message: 'Customer ID is required' });
     }
 
     let record;
@@ -513,7 +549,9 @@ export const releaseCustomerDevice = async (req, res, next) => {
     });
 
     if (!record) {
-      return res.status(404).json({ success: false, message: 'Customer record not found' });
+      return res
+        .status(404)
+        .json({ success: false, message: 'Customer record not found' });
     }
 
     if (record.fcmToken) {
