@@ -19,13 +19,23 @@ async function getScopedCustomerFilter(reqUser) {
     }).select('_id');
     const dealerIds = subDealers.map((d) => d._id);
     return {
-      $or: [
-        { managerId: reqUser._id },
-        { createdBy: { $in: dealerIds } },
-      ],
+      $or: [{ managerId: reqUser._id }, { createdBy: { $in: dealerIds } }],
     };
   }
   return { createdBy: reqUser._id };
+}
+
+function normalizeKitType(val) {
+  const upper = String(val || '').trim().toUpperCase();
+  return upper === 'PRO' ? 'PRO' : 'STANDARD';
+}
+
+function normalizeEnrollmentChannel(val, kitType) {
+  const upper = String(val || '').trim().toUpperCase();
+  if (['QR_RESET', 'RUNNING_DIRECT', 'PARTNER_MDM'].includes(upper)) {
+    return upper;
+  }
+  return kitType === 'PRO' ? 'RUNNING_DIRECT' : 'QR_RESET';
 }
 
 export const saveCustomerInfo = async (req, res, next) => {
@@ -45,6 +55,8 @@ export const saveCustomerInfo = async (req, res, next) => {
       emiAmount,
       totalEmis,
       createdBy,
+      kitType,
+      enrollmentChannel,
     } = req.body;
 
     if (!name || !phone || !imei1 || !model) {
@@ -55,13 +67,15 @@ export const saveCustomerInfo = async (req, res, next) => {
     }
 
     const cleanImei1 = String(imei1).trim();
-
     if (!/^\d{15}$/.test(cleanImei1)) {
       return res.status(400).json({
         success: false,
         message: 'Please enter a valid 15 digit IMEI',
       });
     }
+
+    const normalizedKitType = normalizeKitType(kitType);
+    const normalizedChannel = normalizeEnrollmentChannel(enrollmentChannel, normalizedKitType);
 
     const actor = req.admin;
     let dealerId;
@@ -128,6 +142,11 @@ export const saveCustomerInfo = async (req, res, next) => {
         throw new Error('Insufficient kit balance. Please recharge your kits.');
       }
 
+      const rate =
+        normalizedKitType === 'PRO'
+          ? Number(dealer.proKitPrice || dealer.kitPrice || KIT_RATE)
+          : Number(dealer.kitPrice || KIT_RATE);
+
       const [customer] = await CustomerInfo.create(
         [
           {
@@ -140,6 +159,8 @@ export const saveCustomerInfo = async (req, res, next) => {
             imei1: cleanImei1,
             imei2: imei2 ? String(imei2).trim() : '',
             model: String(model).trim(),
+            kitType: normalizedKitType,
+            enrollmentChannel: normalizedChannel,
             emiAmount: emiAmount ? Number(emiAmount) : 0,
             totalEmis: totalEmis ? Number(totalEmis) : 6,
             paidEmis: 0,
@@ -156,20 +177,19 @@ export const saveCustomerInfo = async (req, res, next) => {
             dealerId: dealer._id,
             managerId: customer.managerId,
             addedBy: actor._id,
-            type: 'usage',
+            type: normalizedKitType === 'PRO' ? 'pro_upgrade' : 'usage',
             kitsAdded: -1,
-            pricePerKit: dealer.kitPrice || KIT_RATE,
-            totalAmount: -(dealer.kitPrice || KIT_RATE),
+            pricePerKit: rate,
+            totalAmount: -rate,
             paymentMode: 'credit',
-            note: `Customer registered: ${cleanImei1}`,
+            note: `Customer registered (${normalizedKitType}/${normalizedChannel}): ${cleanImei1}`,
           },
         ],
         { session }
       );
 
       const serverBaseUrl =
-        process.env.API_BASE_URL ||
-        `${req.protocol}://${req.get('host')}/api/v1`;
+        process.env.API_BASE_URL || `${req.protocol}://${req.get('host')}/api/v1`;
 
       const qrPayload = buildProvisioningPayload(
         cleanImei1,
@@ -239,6 +259,8 @@ export const lockCustomerPhone = async (req, res, next) => {
     record.isLocked = true;
     record.lockReason =
       reason || `Device Locked by ${ownerDealer.shopName || 'Balaji Communication'}`;
+    record.lastCommand = 'LOCK_DEVICE';
+    record.lastCommandAt = new Date();
     await record.save();
 
     if (record.fcmToken) {
@@ -260,6 +282,9 @@ export const lockCustomerPhone = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Device locked successfully',
+      capabilityNote: record.isDeviceOwner
+        ? 'Device Owner active (full kiosk lock)'
+        : 'Limited mode (Device Owner not active on running device)',
       customer: record,
     });
   } catch (err) {
@@ -281,6 +306,8 @@ export const unlockCustomerPhone = async (req, res, next) => {
 
     record.isLocked = false;
     record.lockReason = '';
+    record.lastCommand = 'UNLOCK_DEVICE';
+    record.lastCommandAt = new Date();
     await record.save();
 
     if (record.fcmToken) {
@@ -312,6 +339,8 @@ export const syncCustomerPhone = async (req, res, next) => {
       osVersion,
       securityPatch,
       isDeviceOwner,
+      kitType,
+      enrollmentChannel,
       isCharging,
       networkType,
       battery,
@@ -321,6 +350,9 @@ export const syncCustomerPhone = async (req, res, next) => {
     } = req.body;
 
     const targetImei = imei1 || imei;
+    if (!customerId && !targetImei) {
+      return res.status(400).json({ success: false, message: 'customerId or imei1 is required' });
+    }
 
     const query = customerId
       ? { _id: customerId }
@@ -339,6 +371,17 @@ export const syncCustomerPhone = async (req, res, next) => {
     if (osVersion) record.osVersion = osVersion;
     if (typeof securityPatch === 'string') record.securityPatch = securityPatch;
     if (typeof isDeviceOwner === 'boolean') record.isDeviceOwner = isDeviceOwner;
+    if (kitType && ['STANDARD', 'PRO'].includes(String(kitType).toUpperCase())) {
+      record.kitType = String(kitType).toUpperCase();
+    }
+    if (
+      enrollmentChannel &&
+      ['QR_RESET', 'RUNNING_DIRECT', 'PARTNER_MDM'].includes(
+        String(enrollmentChannel).toUpperCase()
+      )
+    ) {
+      record.enrollmentChannel = String(enrollmentChannel).toUpperCase();
+    }
     if (typeof isCharging === 'boolean') record.isCharging = isCharging;
     if (typeof networkType === 'string' && networkType) record.networkType = networkType;
     if (battery !== undefined && battery !== null) record.battery = Number(battery);
@@ -353,6 +396,9 @@ export const syncCustomerPhone = async (req, res, next) => {
     res.json({
       success: true,
       isLocked: record.isLocked,
+      isDeviceOwner: record.isDeviceOwner,
+      kitType: record.kitType,
+      enrollmentChannel: record.enrollmentChannel,
       emiAmount: record.emiAmount,
       lockReason: record.lockReason,
       status: record.status || 'ACTIVE',
@@ -402,6 +448,10 @@ export const pingCustomerDevice = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Customer record not found' });
     }
 
+    record.lastCommand = 'PING_DEVICE';
+    record.lastCommandAt = new Date();
+    await record.save();
+
     if (record.fcmToken) {
       try {
         await sendDeviceCommand(record.fcmToken, 'PING_DEVICE', {
@@ -423,13 +473,45 @@ export const pingCustomerDevice = async (req, res, next) => {
 };
 
 export const releaseCustomerDevice = async (req, res, next) => {
+  const session = await mongoose.startSession();
   try {
     const { id } = req.body;
     if (!id) {
       return res.status(400).json({ success: false, message: 'Customer ID is required' });
     }
 
-    const record = await CustomerInfo.findById(id);
+    let record;
+    await session.withTransaction(async () => {
+      record = await CustomerInfo.findById(id).session(session);
+      if (!record) {
+        return;
+      }
+
+      record.isLocked = false;
+      record.lockReason = '';
+      record.status = 'RELEASED';
+      record.lastCommand = 'RELEASE_DEVICE';
+      record.lastCommandAt = new Date();
+      await record.save({ session });
+
+      await KitTransaction.create(
+        [
+          {
+            dealerId: record.createdBy || req.admin?._id,
+            managerId: record.managerId || null,
+            addedBy: req.admin?._id,
+            type: 'release',
+            kitsAdded: 0,
+            pricePerKit: KIT_RATE,
+            totalAmount: 0,
+            paymentMode: 'credit',
+            note: `Device released for ${record.name || record.imei1 || record._id}`,
+          },
+        ],
+        { session }
+      );
+    });
+
     if (!record) {
       return res.status(404).json({ success: false, message: 'Customer record not found' });
     }
@@ -442,23 +524,6 @@ export const releaseCustomerDevice = async (req, res, next) => {
       }
     }
 
-    record.isLocked = false;
-    record.lockReason = '';
-    record.status = 'RELEASED';
-    await record.save();
-
-    await KitTransaction.create({
-      dealerId: record.createdBy || req.admin?._id,
-      managerId: record.managerId || null,
-      addedBy: req.admin?._id,
-      type: 'release',
-      kitsAdded: 0,
-      pricePerKit: KIT_RATE,
-      totalAmount: 0,
-      paymentMode: 'credit',
-      note: `Device released for ${record.name || record.imei1 || record._id}`,
-    }).catch(() => {});
-
     res.json({
       success: true,
       message: 'Device Owner release command sent successfully!',
@@ -466,5 +531,7 @@ export const releaseCustomerDevice = async (req, res, next) => {
     });
   } catch (err) {
     next(err);
+  } finally {
+    await session.endSession();
   }
 };

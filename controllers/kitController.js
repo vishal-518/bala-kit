@@ -1,9 +1,8 @@
 import Admin from '../models/Admin.js';
 import KitTransaction from '../models/KitTransaction.js';
 
-const KIT_RATE = 100; // 1 Kit = Rs. 100
+const KIT_RATE = 100;
 
-// Manager (ya Admin) dealer ke account mein kits add karega
 export const addKitsToDealer = async (req, res, next) => {
   try {
     const actor = req.admin;
@@ -39,7 +38,8 @@ export const addKitsToDealer = async (req, res, next) => {
       });
     }
 
-    const totalAmount = kitsCount * KIT_RATE;
+    const rate = Number(dealer.kitPrice) > 0 ? Number(dealer.kitPrice) : KIT_RATE;
+    const totalAmount = kitsCount * rate;
 
     const updatedDealer = await Admin.findByIdAndUpdate(
       dealer._id,
@@ -48,7 +48,7 @@ export const addKitsToDealer = async (req, res, next) => {
           kitBalance: kitsCount,
           totalKitsPurchased: kitsCount,
         },
-        $set: { kitPrice: KIT_RATE },
+        $set: { kitPrice: rate },
       },
       { new: true }
     ).select('-password');
@@ -59,7 +59,7 @@ export const addKitsToDealer = async (req, res, next) => {
       addedBy: actor._id,
       type: 'recharge',
       kitsAdded: kitsCount,
-      pricePerKit: KIT_RATE,
+      pricePerKit: rate,
       totalAmount,
       paymentMode,
       note: String(note || '').trim(),
@@ -78,16 +78,15 @@ export const addKitsToDealer = async (req, res, next) => {
   }
 };
 
-// Kit recharge & usage history (Manager apne dealers ka, Dealer apna khud ka)
 export const getKitTransactions = async (req, res, next) => {
   try {
     const actor = req.admin;
-    let filter = {};
+    const filter = {};
 
     if (actor.role === 'dealer') {
-      filter = { dealerId: actor._id };
+      filter.dealerId = actor._id;
     } else if (actor.role === 'manager') {
-      filter = { managerId: actor._id };
+      filter.managerId = actor._id;
     }
 
     if (req.query.dealerId) {

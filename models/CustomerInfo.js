@@ -1,3 +1,48 @@
+// import mongoose from 'mongoose';
+
+// const customerInfoSchema = new mongoose.Schema(
+//   {
+//     customerPhoto: { type: String, default: '' },
+//     name: { type: String, required: true, trim: true },
+//     phone: { type: String, required: true, trim: true },
+//     alternateName: { type: String, default: '', trim: true },
+//     alternateNumber: { type: String, default: '', trim: true },
+//     address: { type: String, default: 'Kalwara, Jaipur', trim: true },
+
+//     imei1: { type: String, required: true, unique: true, trim: true },
+//     imei2: { type: String, default: '', trim: true },
+//     model: { type: String, default: 'Android Smartphone' },
+//     osVersion: { type: String, default: '' },
+//     securityPatch: { type: String, default: '' },
+//     isDeviceOwner: { type: Boolean, default: false },
+//     isCharging: { type: Boolean, default: false },
+//     networkType: { type: String, default: '' },
+
+//     emiAmount: { type: Number, default: 0 },
+//     totalEmis: { type: Number, default: 6 },
+//     paidEmis: { type: Number, default: 0 },
+//     fcmToken: { type: String, default: '' },
+//     isLocked: { type: Boolean, default: false },
+//     lockReason: { type: String, default: '' },
+//     status: {
+//       type: String,
+//       enum: ['ACTIVE', 'RELEASED'],
+//       default: 'ACTIVE',
+//     },
+//     battery: { type: Number, default: 100 },
+//     location: { type: String, default: 'Syncing GPS...' },
+//     latitude: { type: Number, default: null },
+//     longitude: { type: Number, default: null },
+//     lastSync: { type: Date, default: Date.now },
+
+//     // Strict Hierarchy Ownership
+//     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null }, // Dealer ID
+//     managerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null }, // District Manager ID
+//   },
+//   { timestamps: true }
+// );
+
+// export default mongoose.model('CustomerInfo', customerInfoSchema);
 import mongoose from 'mongoose';
 
 const customerInfoSchema = new mongoose.Schema(
@@ -18,6 +63,20 @@ const customerInfoSchema = new mongoose.Schema(
     isCharging: { type: Boolean, default: false },
     networkType: { type: String, default: '' },
 
+    // Pro Kit & Running-Device Telemetry Metadata
+    kitType: {
+      type: String,
+      enum: ['STANDARD', 'PRO'],
+      default: 'STANDARD',
+    },
+    enrollmentChannel: {
+      type: String,
+      enum: ['QR_RESET', 'RUNNING_DIRECT', 'PARTNER_MDM'],
+      default: 'QR_RESET',
+    },
+    lastCommand: { type: String, default: '' },
+    lastCommandAt: { type: Date, default: null },
+
     emiAmount: { type: Number, default: 0 },
     totalEmis: { type: Number, default: 6 },
     paidEmis: { type: Number, default: 0 },
@@ -36,8 +95,8 @@ const customerInfoSchema = new mongoose.Schema(
     lastSync: { type: Date, default: Date.now },
 
     // Strict Hierarchy Ownership
-    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null }, // Dealer ID
-    managerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null }, // District Manager ID
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null },
+    managerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin', default: null },
   },
   { timestamps: true }
 );
